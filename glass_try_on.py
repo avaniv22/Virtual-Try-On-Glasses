@@ -3,9 +3,94 @@ import cv2
 import numpy as np
 import mediapipe as mp
 import math
+import time
 
 st.set_page_config(layout="wide")
-st.title("🕶️ AI Virtual Glasses Try-On")
+
+
+# <-------------------------custom UI----------------------->
+
+st.markdown("""
+<style>
+
+/* Background */
+.stApp {
+    background: linear-gradient(to right, #1f4037, #99f2c8);
+    color: white;
+}
+
+/* Title */
+h1 {
+    text-align: center;
+    color: white;
+}
+
+/* Sidebar background */
+section[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #141e30, #243b55);
+    border-right: 2px solid #00ffcc;
+}
+
+/* Sidebar headings */
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3 {
+    color: #00ffcc !important;
+}
+
+/* Sidebar labels */
+section[data-testid="stSidebar"] label {
+    color: white !important;
+    font-weight: 500;
+}
+
+/* Radio text */
+section[data-testid="stSidebar"] .stRadio div {
+    color: white !important;
+}
+
+/* Checkbox text */
+section[data-testid="stSidebar"] .stCheckbox div {
+    color: white !important;
+}
+
+/* Selectbox selected text */
+section[data-testid="stSidebar"] div[data-baseweb="select"] span {
+    color: black !important;
+}
+
+/* Dropdown options */
+ul[role="listbox"] {
+    background-color: white !important;
+}
+
+ul[role="listbox"] li {
+    color: black !important;
+}
+
+/* Card UI */
+.card {
+    background: rgba(255,255,255,0.15);
+    padding: 15px;
+    border-radius: 15px;
+    backdrop-filter: blur(10px);
+    margin-bottom: 10px;
+}
+
+/* Highlight */
+.highlight {
+    color: #00ffcc;
+    font-weight: bold;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+st.markdown("""
+<h1>🕶️ AI Virtual Glasses Try-On</h1>
+<p style='text-align:center;'>Smart eyewear recommendation using AI</p>
+""", unsafe_allow_html=True)
 
 # -------------------- Mediapipe --------------------
 mp_face_mesh = mp.solutions.face_mesh
@@ -17,7 +102,6 @@ face_mesh = mp_face_mesh.FaceMesh(
 
 # -------------------- Load Glass Images --------------------
 def load_glass(path):
-
     img = cv2.imread(path)
 
     if img is None:
@@ -34,7 +118,6 @@ def load_glass(path):
 
     return img
 
-
 glasses_dict = {
     "Round": load_glass("glasses/rr2.png"),
     "Square": load_glass("glasses/squ.png"),
@@ -43,57 +126,43 @@ glasses_dict = {
 
 # -------------------- Face Shape --------------------
 def detect_face_shape(face_width, face_height):
-
     ratio = face_width / face_height
 
     if ratio > 1.35:
         return "Round"
-
     elif ratio > 1.15:
         return "Square"
-
     else:
         return "Oval"
 
-
 # -------------------- Recommendation --------------------
 def recommend_glasses(face_shape):
-
-    recommendation_map = {
+    mapping = {
         "Round": "Square",
         "Square": "Round",
         "Oval": "Aviator"
     }
-
-    return recommendation_map.get(face_shape,"Round")
-
+    return mapping.get(face_shape, "Round")
 
 # -------------------- Overlay --------------------
-def overlay_transparent(background, overlay, x, y, w, h, angle):
-
+def overlay_transparent(bg, overlay, x, y, w, h, angle):
     if overlay is None:
-        return background
+        return bg
 
     overlay = cv2.resize(overlay,(w,h))
-
     center = (w//2,h//2)
 
     M = cv2.getRotationMatrix2D(center,angle,1)
-
     overlay = cv2.warpAffine(
-        overlay,
-        M,
-        (w,h),
-        flags=cv2.INTER_LINEAR,
+        overlay,M,(w,h),
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0,0,0,0)
     )
 
     b,g,r,a = cv2.split(overlay)
-
     mask = cv2.merge((a,a,a))
 
-    h_bg,w_bg,_ = background.shape
+    h_bg,w_bg,_ = bg.shape
 
     if x<0:
         overlay = overlay[:,-x:]
@@ -115,137 +184,110 @@ def overlay_transparent(background, overlay, x, y, w, h, angle):
         overlay = overlay[:h_bg-y,:]
         mask = mask[:h_bg-y,:]
 
-    roi = background[y:y+h,x:x+w]
+    roi = bg[y:y+h,x:x+w]
 
-    img1_bg = cv2.bitwise_and(roi,cv2.bitwise_not(mask))
-    img2_fg = cv2.bitwise_and(overlay[:,:,:3],mask)
+    bg_part = cv2.bitwise_and(roi, cv2.bitwise_not(mask))
+    fg_part = cv2.bitwise_and(overlay[:,:,:3], mask)
 
-    dst = cv2.add(img1_bg,img2_fg)
+    bg[y:y+h,x:x+w] = cv2.add(bg_part, fg_part)
 
-    background[y:y+h,x:x+w] = dst
+    return bg
 
-    return background
+st.sidebar.markdown("## ⚙️ Controls")
 
-
-# -------------------- Sidebar --------------------
-mode = st.sidebar.selectbox(
-    "Select Mode",
+mode = st.sidebar.radio(
+    "Mode",
     ["AI Recommended","Manual Selection"]
 )
 
 if mode == "Manual Selection":
-
     selected_glass_name = st.sidebar.selectbox(
         "Choose Glass",
         list(glasses_dict.keys())
     )
-
 else:
     selected_glass_name = None
 
+run = st.sidebar.checkbox("Start Camera")
 
-run = st.checkbox("Start Camera")
 
 frame_placeholder = st.empty()
+info_placeholder = st.empty()
 
 
-# -------------------- Webcam --------------------
 if run:
-
     cap = cv2.VideoCapture(0)
+    prev_time = 0
 
-    while cap.isOpened() and run:
-
+    while cap.isOpened():
         ret, frame = cap.read()
-
         if not ret:
             break
 
         frame = cv2.flip(frame,1)
-
         h,w,_ = frame.shape
 
         rgb = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
-
         results = face_mesh.process(rgb)
 
         if results.multi_face_landmarks:
-
             landmarks = results.multi_face_landmarks[0]
 
-            # ---------------- Eyes ----------------
-            left_eye = landmarks.landmark[33]
-            right_eye = landmarks.landmark[263]
+            left = landmarks.landmark[33]
+            right = landmarks.landmark[263]
 
-            x1,y1 = int(left_eye.x*w),int(left_eye.y*h)
-            x2,y2 = int(right_eye.x*w),int(right_eye.y*h)
+            x1,y1 = int(left.x*w), int(left.y*h)
+            x2,y2 = int(right.x*w), int(right.y*h)
 
-            eye_distance = int(math.hypot(x2-x1,y2-y1))
+            eye_dist = int(math.hypot(x2-x1,y2-y1))
 
-            # ---------------- Glass Size ----------------
-            glass_width = int(eye_distance * 2.2)
-            glass_height = int(glass_width * 0.55)
+            glass_w = int(eye_dist*2.2)
+            glass_h = int(glass_w*0.55)
 
-            # Special adjustment for Aviator
-            if selected_glass_name == "Aviator":
-                glass_width = int(eye_distance * 2.4)
-                glass_height = int(glass_width * 0.65)
+            face_w = abs(landmarks.landmark[454].x - landmarks.landmark[234].x)*w
+            face_h = abs(landmarks.landmark[152].y - landmarks.landmark[10].y)*h
 
-            center_x = (x1+x2)//2
-            center_y = (y1+y2)//2
+            face_shape = detect_face_shape(face_w,face_h)
+            recommended = recommend_glasses(face_shape)
 
-            x = int(center_x - glass_width/2)
-            y = int(center_y - glass_height/2.2)
-
-            # ---------------- Tilt ----------------
-            angle = math.degrees(math.atan2((y2-y1),(x2-x1)))
-
-            # ---------------- Face Shape ----------------
-            face_left = landmarks.landmark[234]
-            face_right = landmarks.landmark[454]
-            face_top = landmarks.landmark[10]
-            face_bottom = landmarks.landmark[152]
-
-            face_width = abs(face_right.x-face_left.x)*w
-            face_height = abs(face_bottom.y-face_top.y)*h
-
-            face_shape = detect_face_shape(face_width,face_height)
-
-            recommended_glass = recommend_glasses(face_shape)
-
+            current_glass = selected_glass_name
             if mode == "AI Recommended":
-                selected_glass_name = recommended_glass
+                current_glass = recommended
 
-            selected_glass = glasses_dict[selected_glass_name]
+            if current_glass == "Aviator":
+                glass_w = int(eye_dist*2.4)
+                glass_h = int(glass_w*0.65)
+
+            cx,cy = (x1+x2)//2, (y1+y2)//2
+            x = int(cx - glass_w/2)
+            y = int(cy - glass_h/2.2)
+
+            angle = math.degrees(math.atan2((y2-y1),(x2-x1)))
 
             frame = overlay_transparent(
                 frame,
-                selected_glass,
-                x,
-                y,
-                glass_width,
-                glass_height,
-                angle
+                glasses_dict[current_glass],
+                x,y,glass_w,glass_h,angle
             )
 
-            # Show recommendation only in AI mode
-            if mode == "AI Recommended":
+            info_placeholder.markdown(f"""
+            <div class="card">
+                <h3> AI Analysis</h3>
+                <p>Face Shape: <span class="highlight">{face_shape}</span></p>
+                <p>Recommended: <span class="highlight">{recommended}</span></p>
+            </div>
+            """, unsafe_allow_html=True)
 
-                cv2.putText(frame,
-                            f"Face Shape: {face_shape}",
-                            (30,40),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.9,
-                            (0,255,0),
-                            2)
+        curr = time.time()
+        fps = 1/(curr-prev_time) if prev_time else 0
+        prev_time = curr
 
-                cv2.putText(frame,
-                            f"Recommended: {recommended_glass}",
-                            (30,80),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.9,
-                            (255,255,0),
-                            2)
+        cv2.putText(frame, f"FPS: {int(fps)}", (30,30),
+                    cv2.FONT_HERSHEY_SIMPLEX,0.7,(255,255,255),2)
+
+        frame = cv2.copyMakeBorder(frame,10,10,10,10,
+                                  cv2.BORDER_CONSTANT,
+                                  value=[0,255,150])
 
         frame_placeholder.image(frame,channels="BGR")
 
